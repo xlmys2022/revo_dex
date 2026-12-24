@@ -1,4 +1,4 @@
-"""Evaluate the saved policy on held-out starts, with optional playback or recording."""
+"""Evaluate free locomotion on slightly perturbed starts, with optional playback or recording."""
 import argparse
 import os
 import sys
@@ -17,32 +17,30 @@ import torch
 from stable_baselines3 import PPO
 from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 
-from env import ROOT, HandEnv
-
-
-def camera(cam, env):
-    cam.lookat[:] = env.data.subtree_com[env.palm]
-    cam.distance = 0.33
-    cam.azimuth = 116
-    cam.elevation = -19
+from env import ROOT, HandEnv, load_config
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--episodes", type=int, default=5)
+    parser.add_argument("--seconds", type=int, help="duration of each evaluation episode")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--render", action="store_true", help="real-time MuJoCo viewer")
-    mode.add_argument("--record", action="store_true", help="record the first trial, including any fall")
+    mode.add_argument("--record", action="store_true", help="record the first full episode")
     args = parser.parse_args()
-    if args.episodes < 1:
-        parser.error("--episodes must be positive")
+    if args.episodes < 1 or (args.seconds is not None and args.seconds < 1):
+        parser.error("--episodes and --seconds must be positive")
     torch.set_num_threads(1)
-    env = HandEnv()
+    cfg = load_config()
+    if args.seconds is not None:
+        cfg["episode_seconds"] = args.seconds
+    env = HandEnv(cfg)
     policy = PPO.load(ROOT / "models/ppo_hand.zip", device="cpu")
     norm = VecNormalize.load(ROOT / "models/vecnormalize.pkl", DummyVecEnv([lambda: env]))
     norm.training = norm.norm_reward = False
     m, d = env.model, env.data
     cam = mj.MjvCamera()
+    cam.distance, cam.azimuth, cam.elevation = 0.30, 105, -38
     with ExitStack() as stack:
         stack.callback(norm.close)
         if args.render:
@@ -52,7 +50,7 @@ def main():
             if not glfw.init():
                 parser.error("No display available. Use --record for offscreen video.")
             stack.callback(glfw.terminate)
-            window = glfw.create_window(960, 540, "Revo 2 | Hand locomotion", None, None)
+            window = glfw.create_window(960, 540, "Revo 2 | Free locomotion", None, None)
             if not window:
                 parser.error("Cannot create OpenGL window.")
             stack.callback(glfw.destroy_window, window)
@@ -69,41 +67,33 @@ def main():
                 ROOT / "results/locomotion.mp4", fps=1/env.dt, macro_block_size=2,
                 codec="libx264", quality=8))
 
-        passed = 0
+        print("   Steps     Forward     Late-DX    Elapsed", flush=True)
         for trial in range(args.episodes):
             obs, _ = env.reset(seed=1000 + trial, options={"perturb": True})
-            middle = 0.0
+            cam.lookat[:] = d.subtree_com[env.palm]
             start = time.monotonic()
             for step in range(1, env.horizon + 1):
                 action, _ = policy.predict(norm.normalize_obs(obs), deterministic=True)
-                obs, _, terminated, timeout, info = env.step(action)
-                if step == env.horizon // 2:
-                    middle = info["dx"]
+                obs, _, _, _, info = env.step(action)
+                if args.render or (args.record and trial == 0):
+                    # Keep the floor fixed for short moves, then follow longer travel.
+                    center = d.subtree_com[env.palm]
+                    cam.lookat[:] = np.clip(cam.lookat, center - 0.05, center + 0.05)
                 if args.record and trial == 0:
-                    camera(cam, env)
                     renderer.update_scene(d, camera=cam)
                     video.append_data(renderer.render())
                 if args.render:
                     glfw.poll_events()
                     if glfw.window_should_close(window) or glfw.get_key(window, glfw.KEY_ESCAPE):
                         return
-                    camera(cam, env)
                     mj.mjv_updateScene(m, d, options, None, cam, mj.mjtCatBit.mjCAT_ALL, scene)
                     viewport = mj.MjrRect(0, 0, *glfw.get_framebuffer_size(window))
                     mj.mjr_render(viewport, scene, context)
                     glfw.swap_buffers(window)
                     time.sleep(max(0, start + step * env.dt - time.monotonic()))
-                if terminated or timeout:
-                    break
-            _, dx, fall, palm, length = info["summary"]
-            late = dx - middle
-            ok = not terminated and dx >= 0.05 and palm/length <= 0.10 and late > 0.005
-            passed += int(ok)
-            status = "fall" if fall else "palm" if terminated else "pass" if ok else "short"
-            last = f"{100*late:6.2f}cm" if timeout else "     n/a"
-            print(f"seed={1000+trial}  duration={length*env.dt:5.2f}s  forward={dx*100:6.2f}cm  "
-                  f"2nd half={last}  palm={palm/length:5.1%}  {status}")
-        print(f"Passed {passed}/{args.episodes}")
+            forward, late = info["summary"]
+            elapsed = time.monotonic() - start
+            print(f"{env.horizon:8d} {forward:9.2f}cm {late:9.2f}cm {elapsed:9.2f}s", flush=True)
 
 
 if __name__ == "__main__":

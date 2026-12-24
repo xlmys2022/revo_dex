@@ -15,7 +15,7 @@ from env import ROOT, HandEnv, load_config
 MODELS = ROOT / "models"
 RESULTS = ROOT / "results"
 CSV = RESULTS / "training.csv"
-FIELDS = ("steps", "reward", "forward_cm", "fall_pct", "palm_pct", "elapsed_s")
+FIELDS = ("Steps", "Forward", "Late-DX", "Elapsed")
 
 
 class Progress(BaseCallback):
@@ -26,15 +26,15 @@ class Progress(BaseCallback):
         if resume and CSV.is_file():
             with CSV.open() as f:
                 for row in csv.DictReader(f):
-                    self.offset = float(row["elapsed_s"])
+                    self.offset = float(row["Elapsed"])
         else:
             with CSV.open("w", newline="") as f:
-                csv.writer(f).writerow(FIELDS)
+                csv.writer(f, lineterminator="\n").writerow(FIELDS)
 
     def _on_training_start(self):
         self.started = time.monotonic()
         self.last_step = self.model.num_timesteps
-        print("   Steps    Reward   Forward     Fall     Palm    Elapsed", flush=True)
+        print("   Steps     Forward     Late-DX    Elapsed", flush=True)
 
     def _on_step(self):
         for info in self.locals["infos"]:
@@ -50,30 +50,29 @@ class Progress(BaseCallback):
         if not self.recent:
             return
         self.last_step = self.num_timesteps
-        rew, dx, fall, palm, steps = np.asarray(self.recent).T
+        forward, late = np.mean(self.recent, axis=0)
         elapsed = self.offset + time.monotonic() - self.started
-        row = (self.num_timesteps, rew.mean(), dx.mean() * 100, fall.mean() * 100,
-               100 * palm.sum() / steps.sum(), elapsed)
         with CSV.open("a", newline="") as f:
-            csv.writer(f).writerow(row)
+            csv.writer(f, lineterminator="\n").writerow(
+                (self.num_timesteps, f"{forward:.5f}", f"{late:.5f}", f"{elapsed:.3f}"))
         h, rem = divmod(int(elapsed), 3600)
-        print(f"{row[0]:8d} {row[1]:9.2f} {row[2]:7.2f}cm {row[3]:7.1f}% "
-              f"{row[4]:7.1f}%   {h:02}:{rem//60:02}:{rem%60:02}", flush=True)
+        print(f"{self.num_timesteps:8d} {forward:9.2f}cm {late:9.2f}cm   "
+              f"{h:02}:{rem//60:02}:{rem%60:02}", flush=True)
 
 
 def plot():
     from matplotlib.figure import Figure
 
-    data = np.genfromtxt(CSV, names=True, delimiter=",", ndmin=1)
-    fig = Figure(figsize=(10, 6), layout="constrained")
-    titles = ("Mean episode return", "Forward displacement (cm)", "Falls (%)", "Palm contact (%)")
-    for ax, key, title in zip(fig.subplots(2, 2).flat, FIELDS[1:5], titles):
-        ax.plot(data["steps"] / 1000, data[key], color="#087e86", marker=".", linewidth=2)
-        ax.set(title=title, xlabel="Environment steps (thousands)")
-        if key.endswith("_pct"):
-            ax.set_ylim(-3, 103)
-            ax.set_yticks(range(0, 101, 20))
-        ax.grid(alpha=0.2)
+    steps, forward, late = np.loadtxt(CSV, delimiter=",", skiprows=1, usecols=(0, 1, 2),
+                                      ndmin=2).T
+    fig = Figure(figsize=(8, 4), layout="constrained")
+    ax = fig.subplots()
+    ax.plot(steps / 1000, forward, ".-", linewidth=2, color="#087e86", label="Forward")
+    ax.plot(steps / 1000, late, ".-", linewidth=2, color="#d06423", label="Late-DX")
+    ax.set(xlabel="Environment steps (thousands)", ylabel="Mean net displacement (cm)")
+    ax.axhline(0, color="#526471", linewidth=0.8)
+    ax.grid(alpha=0.2)
+    ax.legend(frameon=False)
     fig.savefig(RESULTS / "training_curve.png", dpi=150)
 
 
@@ -97,8 +96,9 @@ def main():
             vec = VecNormalize.load(stats, vec)
             model = PPO.load(policy, env=vec, device="cpu")
         else:
-            vec = VecNormalize(vec, norm_reward=False)
+            vec = VecNormalize(vec, norm_reward=False, gamma=p["gamma"])
             model = PPO("MlpPolicy", vec, device="cpu", seed=p["seed"], verbose=0,
+                        gamma=p["gamma"],
                         learning_rate=p["learning_rate"], n_steps=p["n_steps"],
                         batch_size=p["batch_size"], policy_kwargs={
                             "net_arch": [64, 64], "log_std_init": p["log_std_init"]})

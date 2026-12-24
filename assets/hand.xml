@@ -47,7 +47,7 @@
     <mesh name="right_pinky_touch_link_collision_0_right_pinky_touch_link" file="meshes/right_pinky_touch_link.STL" />
   </asset>
   <worldbody>
-    <body name="right_hand_base_link" pos="0 0 0.10845" quat="0.43973197 0.00879581 0.89790637 0.01796052">
+    <body name="right_hand_base_link" pos="0 0 0.037" quat="0.70710678 0 0.70710678 0">
       <freejoint name="base" />
       <inertial mass="0.238" pos="-0.00499090399733 -0.0032037440312 0.0440507784562" fullinertia="0.000212430690833 0.000160132967062 7.74219628519e-05 2.16367569398e-06 3.61502824762e-06 -1.22355213676e-05" />
       <geom name="right_hand_base_link_visual_0" class="visual" mesh="right_hand_base_link_visual_0_right_base_link" rgba="0.86 0.9 0.94 1" />
